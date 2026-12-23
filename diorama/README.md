@@ -380,6 +380,128 @@ canvas still fills the window and keeps 4x MSAA), and only if half is not enough
 only steps down; a resize or a change of scene starts again from the top. **Full Resolution** in the menu
 turns that off: the pixels stay and the frame rate gives. The Readout shows what is being drawn.
 
+## macOS app
+
+`swift/` is a native port: a menu-bar app that draws the diorama behind your desktop icons and windows, and
+follows your head with the Mac's camera. Requires macOS 14+ and the Xcode command line tools.
+
+```sh
+cd swift
+./build.sh             # builds build/Diorama.app
+open build/Diorama.app
+./build.sh --install   # or: copy to /Applications and launch
+```
+
+Control it from the cube icon in the menu bar: the scene (Paper Theatre, The Office, Computer, Test Box); the
+scene's own Scene / Chapter / Lighting item, as on the web; Head Tracking (Camera); Calibrate and Clear
+Calibration; Readout (the web's readout, as lines in the menu); Click Desktop to Knock; Full Resolution; Low
+Power (30 fps, no MSAA, no ambient occlusion, and each scene's own savings); Launch at Login; Quit. A click on
+empty desktop is the web's click on the scene, a knock on the glass: a `CGWindowList` hit test ignores clicks on
+windows, and the pointer is polled each frame, so no Accessibility permission is needed. Chapter captions fade
+in low on the screen, where the web shows them. Run only one of the backgrounds at a time: they all draw at the
+same desktop level.
+
+**The camera.** The first launch switches head tracking on, which is when macOS asks for the camera; the
+question is the system's own, and `NSCameraUsageDescription` in the app's `Info.plist` says what it is for.
+The picture is read on this Mac, a frame at a time, to find your eyes; nothing is recorded, stored or sent
+anywhere. Say no (or have no camera) and the pointer stands in for your head, as on the web, and a note says
+so. Head Tracking in the menu switches it off, and off means released: the capture session is stopped and torn
+down, so the camera's light goes out. The same happens when the screens sleep or the session is locked, and it
+is taken back when they return. The app is signed ad hoc with neither the sandbox nor the hardened runtime, so
+it needs no camera entitlement; the usage description is enough.
+
+Developer flags:
+
+```sh
+swift run Diorama --preview                         # a normal window instead of the desktop (mouse, never the camera)
+swift run Diorama --render out.png --at 20          # no window, no camera, simulated time: save a frame, exit
+swift run Diorama --render out.png --skin office --mode warning   # theatre | office | computer | box; --mode is the web's ?leds=
+swift run Diorama --render out.png --head 0.25 0 0.5              # the eye, metres from the screen's centre: right, up, toward you
+swift run Diorama --render out.png --cursor 0.8 0.6               # ... or the pointer standing in for the head (fractions, y up)
+swift run Diorama --render out.png --skin computer --event crawl --at 9   # start a random event 3 s in (the web's ?event=)
+swift run Diorama --render out.png --knock-at 5 --at 6            # a knock on the glass
+swift run Diorama --render out.png --crop 0.2 -0.5 4              # magnify the view round (x, y), -1..1, four times
+swift run Diorama --render out.png --px 2560 1600 --diag 16       # pixels, and the display's diagonal in inches
+swift run Diorama --render out.png --bench 120                    # then time 120 more frames on the GPU
+swift run Diorama --render out.png --hide shadows,gi,reflections,ao,bloom   # leave parts of the lighting out
+swift run Diorama --render out.png --seed 7 --log --show-nan --low-power
+swift run Diorama --selftest                        # the web's node tests of the pure modules, against the Swift ports
+swift run Diorama --face-image face.jpg             # run the tracker on a still picture and print the head it finds
+swift run Diorama --preview --stats                 # log the GPU time per frame
+swift run Diorama --camera --camera-fov 70 --mouse --hud --fullres   # force the settings, as the URL flags do
+```
+
+`--render` steps the scene sixty times a simulated second and draws every frame offscreen (small, then the
+last one at full size), so the light probes and the reflection cube converge as they do on the web; it works
+with the display asleep and never opens the camera. `--snapshot` takes the same options in a real window, in
+real time. Run from the package, the app reads the material scans from `../html/assets`; `build.sh` copies them
+into the bundle.
+
+Like the other ports it follows the web version file for file (`Diorama.swift` ← `app.js`, `OffAxis.swift`,
+`HeadPose.swift`, `Governor.swift`, `GI.swift`, `Room.swift`; `Stage.swift`, `StageArt.swift`, `StagePlay.swift`;
+`Noir.swift`, `NoirParts.swift`, `NoirPrint.swift`, `NoirStory.swift`; `PC.swift`, `PCBoard.swift`,
+`PCParts.swift`, `PCLife.swift`; `Tracker.swift` ← `tracker.js`) with the numbers unchanged, and renders with
+Metal directly. Where the other apps draw each thing with a shader of its own, this one has a small retained
+scene graph in the shape of three.js's (`Draw.swift`: objects, standard and basic materials, spot, point and
+hemisphere lamps, layers; `RenderView.swift` draws it), because the scenes are built as three.js scenes, part
+by part, and port line for line that way. The standard material is three's physical one: the same BRDF, lamp
+fall-off and shadow filtering, normal, roughness, metalness and emissive maps, `gi.js`'s irradiance volume and
+parallax-corrected reflection cube, then `post.js`'s stack: 4x MSAA, normals from depth, ground-truth ambient
+occlusion at half resolution with its denoise, three.js's UnrealBloomPass, the vignette and ACES. The painted
+card, the prints and the circuit board are drawn with the canvas 2D calls the web uses, over Core Graphics
+(`Canvas2D.swift`), and outlines are cut with a port of earcut (`Shape.swift`), as three.js does it.
+
+What differs from the web, and why:
+
+- **The tracker is Apple's Vision framework, not MediaPipe.** Vision gives the outline of each eye, and
+  `headpose.js`'s geometry and filtering run unchanged on its corners (the camera's picture is taken unmirrored,
+  and Vision's bottom-left origin is turned over to the picture's top-left). But Vision has no iris, so the
+  eye-corner ruler is never taught your own span and stays at the typical 90 mm: before Calibrate, distance can
+  be out by the few per cent people differ by. The head's turn comes from Vision's yaw instead of landmark depth.
+  The backup is Vision's body pose (nose, eyes, ears, shoulders) in place of the Pose Landmarker. The camera
+  runs at 640 x 480 and 30 frames a second on its own queue.
+- **The glass is measured, not guessed.** macOS reports the panel's size (`CGDisplayScreenSize`), so there is
+  no Display Size item; `--diag` overrides it for a display that does not say.
+- **Several screens.** There is one camera and one head. The camera is taken to be on top of the built-in
+  display (or the main one, on a Mac without), every other screen is placed beside it as the Displays
+  arrangement has it, each at its own scale and all in one plane, and each screen draws its own correct view of
+  its own box for where your head is relative to it. Screens at an angle to each other are not allowed for.
+- **No wheel.** A wallpaper gets no scroll events, so in mouse mode the head's distance stays at 60 cm.
+- **No Camera Preview**, and the Readout is lines in the menu and not an overlay.
+- **Shadow maps** are filtered with nine hardware-compared taps a texel apart; three's `PCFSoftShadowMap`
+  weights its taps a little differently, so a shadow's edge is softer or harder by a fraction of a texel.
+- The denoise's noise texture is white noise where three.js builds its own from simplex noise; the dust, the
+  rain and every random timer draw from the system's generator (or `--seed`), so no two runs match the web's
+  frame for frame.
+
+On an M3 MacBook Pro at 2560 x 1600 with 4x MSAA, by `--bench 120`, a frame takes 8.8 ms of GPU time in the
+theatre (5.7 in Low Power), 10.2 in the office (6.2), 14.2 in the computer (9.4) and 5.9 in the test box, so
+each holds 60 frames a second at that size with room to spare, and the scenes' own stepping is under half a
+millisecond on the CPU. In the theatre, ambient occlusion is 2.5 ms of that, the three shadow maps redrawn
+every frame 1 ms, and the probes and the reflection cube a quarter of a millisecond. Those are offscreen
+figures: the governor (`Governor.swift`, as on the web) is there for displays with more pixels. The tracker,
+timed on a 512 x 512 photograph, costs 4.2 ms a camera frame for the face and 8.9 ms on the frames where the
+body backup runs too (every sixth while the face is in view), which at 30 frames a second is roughly a seventh
+of one core; that is an estimate from a still, not a measurement of the live camera.
+
+**Checked** (offscreen, against the web version in a browser at the same size, eye and moment): the test box
+from five eye positions; the theatre's five scenes, with the harbour from the right, the left and above; the
+office's four nights, with Monday from the same three; the computer in Dread, Abyss, Spectrum and Work Light,
+Dread from the same three, and the eyes, the crawl and the descent. Region for region the native picture is
+within a few per cent of the web's brightness. Also rendered and looked at, without a web picture beside them:
+the theatre's curtain, scene change, closing and cues; the office's telephone, train, client and envelope,
+lightning, watcher, patrol car, escort, the day between nights and the lamp's chain; the computer's display
+codes, Morse, power sag and knock; Low Power; an eye 25 cm from the glass. `--selftest` runs the web's tests
+of `offaxis`, `governor`, `headpose` (face and body), `stageplay` and `noirstory` on the Swift ports.
+`--face-image` on a photograph found the face and put the head where the picture implies.
+
+**Not checked: the live camera.** No capture session has been run: not the permission question, not the
+frame rate, not how steady or late the tracked view feels, not the camera being released on sleep, not
+Calibrate (which needs a live face), not head yaw (Vision reported none on the test photograph, so that path is
+unexercised). Nor a second screen, nor the desktop-level window, the menu, the captions or the click monitor
+in use. The three scenes have only been drawn offscreen: in a window, in real time, only the test box has
+been run (one preview snapshot), so the governor and the frame pacing are untried with them.
+
 ## What has and has not been checked
 
 - `node --test 'diorama/tests/*.test.mjs'` (Node 22 or newer; 37 tests): the window's corners land on the screen's

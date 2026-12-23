@@ -11,7 +11,7 @@ You do not control it. A camera walks Doom's first level on its own at 1.7 m eye
 computer room (its big window looks out at Mars) and out into the courtyard, up the lift to the exit
 room. The layout is a trace of E1M1 stretched for a walking camera; every surface is a scanned PBR
 material, and the base is lit by fluorescent strips, amber lamps, the slime glow and the Phobos sun
-and Mars-light through the openings. Web only: there is no Swift port.
+and Mars-light through the openings. `html/` is the web version; `swift/` is the native macOS app.
 
 Live: `https://zeblawrence.github.io/interactive-backgrounds/hangar/html/` (serve the repo root with
 `python3 -m http.server 8000` and open `/hangar/html/` to run it locally). The first area loads
@@ -57,6 +57,113 @@ Default mode renders at the window size x `devicePixelRatio` (capped at 2) with 
 occlusion and bloom: sharpness is the owner's priority. A frame-rate governor holds 60 fps, or a steady
 30 when 60 cannot be held; it never lowers the resolution. On a 4K display with a modest GPU the
 default mode can run well under 30 fps; Low Power exists for that.
+
+## macOS app
+
+`swift/` is a native port: a menu-bar app that walks the base behind your desktop icons and windows,
+on every screen. Requires macOS 14+, the Xcode command line tools and, for the first build, Node
+(the asset step) and a network connection.
+
+```sh
+cd swift
+./build.sh             # builds build/Hangar.app
+open build/Hangar.app
+./build.sh --install   # or: copy to /Applications and launch
+```
+
+Control it from the door icon in the menu bar: New Tour, Emergency Power (`E`), Low Power (30 fps),
+Launch at Login, and Quit. The cursor is polled each frame and draws the camera's gaze when it rests,
+as on the web page; a click on empty desktop sends the camera there or works the door, switch or
+console under it. A `CGWindowList` hit test ignores clicks on windows, so no Accessibility permission
+is needed. Run only one of the backgrounds at a time: they all draw at the same desktop level.
+
+Developer flags:
+
+```sh
+swift run Hangar --selftest                        # the pure modules against the web version's tests
+swift run Hangar --preview                         # a normal window instead of the desktop
+swift run Hangar --render out.png --at 6           # no window, simulated time: save a frame, exit
+swift run Hangar --render out.png --px 1280 800    # the picture's size in pixels (default 2560 1600)
+swift run Hangar --render out.png --seed 7         # a fixed tour, as ?seed=7
+swift run Hangar --render out.png --poi comp-window        # start the walker at a tour stop (a wrong name lists them)
+swift run Hangar --render out.png --look 54 1.7 85 -178 -1 70   # hold the camera: x y z yaw pitch (degrees) fov, as hangar.look()
+swift run Hangar --render out.png --operate door door-comp --at 0.6   # work a door, switch or console (--operate-at seconds)
+swift run Hangar --render out.png --click-at 1 0.5 0.3 --at 4   # click at (x, y) of the screen at 1 s
+swift run Hangar --render out.png --cursor 0.7 0.6         # rest the cursor at (x, y) of the screen
+swift run Hangar --render out.png --emergency              # or --noemergency: force the mode, as the URL flags do
+swift run Hangar --render out.png --low-power              # Low Power without changing the setting
+swift run Hangar --render out.png --log                    # print the camera, the walker, the lamps, the doors, the probes
+swift run Hangar --render out.png --bench 200              # then time 200 more frames on the GPU, and print the memory
+swift run Hangar --render out.png --hide barrel            # leave out items whose name or material contains the word
+swift run Hangar --render out.png --skip ao,shadows        # leave out passes (shadows, ao, gtao, denoise, mirror, beauty) to see what they cost
+swift run Hangar --render out.png --show ao                # the ambient occlusion (or: normals) instead of the picture
+swift run Hangar --render out.png --show-nan               # paint any non-finite pixel magenta and count them
+swift run Hangar --render out.png --lamp 30 2 105 6 8      # a white test lamp: x y z candela range
+swift run Hangar --render out.png --no-relief              # without the parallax relief
+swift run Hangar --preview --stats                         # log the GPU time per frame (the web version's ?perf)
+```
+
+`--render` loads every asset first, steps the scene sixty times a simulated second and draws
+offscreen, so it runs faster than real time and works with the display asleep; `--snapshot` takes
+the same options in a real window, in real time, with the assets streaming in as they do in the app.
+
+**Assets.** The web version's KTX2 (Basis) textures cannot be sampled by Metal as they are, and
+nothing on a Mac transcodes them at run time without shipping a transcoder. So `build.sh` first runs
+`swift/tools/prepare-assets.sh`: with three.js's Basis transcoder under Node it turns every map in
+`html/assets/` into ASTC 4x4 with its mip chain kept (colour maps sRGB, normal, ORM and the rest
+linear; height maps EAC R11), packs them in a small container (`.tex`), and writes the area lights'
+LTC tables (`ltc.bin`, from three's `RectAreaLightUniformsLib`). The result lives in the git-ignored
+`swift/assets-cache/` (about 425 MB; a first run takes a few seconds, later runs only redo what
+changed) and is copied into the app bundle with the level, the manifest and the models (`.glb`, read
+by a small loader in `GLB.swift`). Nothing transcoded is committed. As on the web, the first area's
+materials load first and the rest stream in behind the running tour.
+
+Like the other ports it follows the web version file for file and renders with Metal directly:
+
+| Web (`html/js/`) | Swift (`swift/Sources/Hangar/`) |
+|---|---|
+| `rng.js`, `level.js`, `navgraph.js`, `tour.js`, `walker.js`, `governor.js` | `Rng`, `Level`, `NavGraph`, `Tour`, `Walker`, `Governor` |
+| `lightplan.js`, `wetplan.js`, `materialplan.js`, `hazeplan.js`, `grateplan.js`, `propplan.js`, `phobos.js`, `scatter.js` | `LightPlan`, `WetPlan`, `MaterialPlan`, `HazePlan`, `GratePlan`, `PropPlan`, `Phobos`, `Scatter` |
+| `levelmesh.js`, `materials.js` (with its parallax relief) | `LevelMesh`, `Materials`, the `Std` shader in `ShadersCore` |
+| `lights.js`, `probes.js`, `post.js` | `Lights`, `Probes`, `Post` and `ShadersPost` |
+| `doors.js`, `screens.js`, `props.js` | `Doors`, `Screens`, `Props` |
+| `slime.js`, `grate.js`, `wet.js` | `Slime`, `Grate`, `Wet` |
+| `sky.js` and the shared `realsky.js` | `Sky`, `SkyShaders` (with `assets/sky`'s data) |
+| `assets.js`, `assetjobs.js`, three's `GLTFLoader` | `Assets`, `AssetJobs`, `GLB` |
+| `scene.js`, `app.js` | `Scene`, `WallpaperWindow`, `RenderView`, `AppDelegate`, `Settings` |
+
+The pure modules are checked against the web version's tests (`tests/`), ported into `SelfTest*.swift`.
+`Draw.swift` stands in for the parts of three.js the scene uses (meshes, materials, the standard
+physical shading with its spot, point and LTC area lights, PCF shadow maps, picking); the passes are
+the web version's: lamp and sun shadow maps, a room probe, the slime's mirror, the scene with 4x MSAA
+into a half-float target, GTAO with its denoiser, the haze, UnrealBloomPass, ACES and sRGB.
+
+What is done differently from the web, and why:
+
+- **Room probes** are a plain mip chain per room in one cube array, each level the capture convolved
+  with the GGX lobe of its roughness, where three.js runs its PMREM generator into a packed atlas per
+  probe. The look is the same to the eye; reflections on mid-rough metal are not identical pixel for
+  pixel. A surface carries its probe's index instead of a material clone per probe.
+- **The first probe bake** happens while the pooled lamps are still fading in, on the web too; there
+  the re-bakes queued by arriving assets fix it. The app queues one re-bake a second after the first
+  frame, since its assets may all be there already.
+- **Lamp shadow maps** are redrawn only when the lamp in a slot changes or something casting a shadow
+  within its range moves (a door, the lift, a model arriving). The web version redraws all four
+  every frame.
+- **The sun's reach** (Ruling R22) is a flag on each mesh rather than a second material.
+- **The governor's probe** needs no extra work: Metal reports each frame's GPU time, where the web
+  page has to drain the GPU either side of a frame to time it.
+- **Low Power** is the web version's: 30 fps, the drawing buffer capped near 1920 x 1080 pixels, no
+  ambient occlusion, two shadow-casting lamps. Unlike the other apps' Low Power it keeps 4x MSAA,
+  because the far grating's alpha-to-coverage needs the samples.
+- There is no on-page menu, hint or full-screen button; the menu bar has the rest.
+
+Cost, on an Apple M3 at 2560 x 1600 (`--render --bench 200`, GPU time per frame): about 21 ms in the
+start room and over the slime, 19 ms in the computer room, 6 ms in the courtyard looking at the sky;
+Low Power at 1920 x 1200 about 8.5 ms. So on that machine the default mode settles at the governor's
+steady 30 fps indoors, as the web version does. The scene's own shading is about 12 ms of it and GTAO
+about 7 ms (`--skip` shows each). Memory: about 1.07 GB, of which 855 MB is on the GPU (467 MB of
+scanned maps and models, about 290 MB of render targets, shadow maps and probes).
 
 ## Asset pipeline
 
