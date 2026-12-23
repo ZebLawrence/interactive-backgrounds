@@ -1,6 +1,7 @@
 # Trawler
 
-The view out of a fishing boat's pilot house, somewhere in the fjords (`trawler/html/`). Spec:
+The view out of a fishing boat's pilot house, somewhere in the fjords: a web page (`trawler/html/`)
+and a native macOS wallpaper app (`trawler/swift/`, see [macOS app](#macos-app)). Spec:
 `docs/superpowers/specs/2026-11-08-trawler-design.md`.
 
 ## What it is
@@ -331,6 +332,162 @@ the middle.
 The props out on the foredeck — crates, jerrycans, fenders, a lifebuoy, a lifejacket, a caged light —
 are Poly Haven scans at their real size, placed and not scaled. `trawler.propSizes()` prints the
 bounding box of every one in metres, which is how you check it rather than squinting at a screenshot.
+
+## macOS app
+
+`swift/` is a native port: a menu-bar app that draws the view from the wheel behind your desktop
+icons and windows, on every screen. Requires macOS 14+ and the Xcode command line tools.
+
+```sh
+cd swift
+./build.sh             # builds build/Trawler.app
+open build/Trawler.app
+./build.sh --install   # or: copy to /Applications and launch
+```
+
+`build.sh` copies `../html/assets` (the scanned materials, the props, the satellite tiles and the
+moon maps: the repository's only copy) and the shared night sky (`assets/sky/build/milkyway.astc`,
+`hangar/html/data/stars.bin`) into the bundle. Run from the package (`swift run Trawler ...`) it
+reads the same files straight from the repository; `--assets <dir>` points it elsewhere.
+
+Control it from the boat icon in the menu bar, which is the web page's menu item for item: the sea
+state (Drifting weather, Calm, Moderate, Rough, Storm), the clock (Full day and night, Dawn, Midday,
+Dusk, Night), Rain, Red night lighting, Low Power (30 fps, no MSAA, no contact shadows), New Waters,
+then Click Desktop to Steer, Launch at Login and Quit. The cursor is polled each frame and looks
+round the wheelhouse as it does on the page; a click on empty desktop does what a click does there
+(a control under it is worked, otherwise she alters course for the bearing clicked), and a cursor
+that travels and comes to rest brings the porpoises. A `CGWindowList` hit test ignores clicks on
+windows, so no Accessibility permission is needed. Run only one of the backgrounds at a time: they
+all draw at the same desktop level.
+
+Developer flags:
+
+```sh
+swift run Trawler --preview                         # a normal window instead of the desktop
+swift run Trawler --render out.png --at 6           # no window, simulated time: save a frame, exit
+swift run Trawler --render out.png --seed 7 --noon --storm --rain   # the URL flags: --calm --moderate --rough --storm,
+                                                    #   --dawn --noon --dusk --night, --sea 0..1, --time 0..1, --rain/--norain, --red, --low-power
+swift run Trawler --render out.png --cursor 0.5 0.1 # the cursor resting at (x, y) of the screen, y up (here: looking down at the dash)
+swift run Trawler --render out.png --click-at 1 0.74 0.18 --at 3    # ... clicking at a point of the screen at a time
+swift run Trawler --render out.png --look 100 25 300 -90 3 50       # hold the camera: x y z, yaw, pitch, field of view (the page's trawler.look)
+swift run Trawler --render out.png --log            # print the sea, the boat, the autopilot and where she is
+swift run Trawler --render out.png --bench 120      # then time 120 more frames on the GPU
+swift run Trawler --render out.png --hide sky,sea,land,house,deck,glass,ao,chrome,reflection,shadows   # leave parts out, to see what they cost
+swift run Trawler --render out.png --show-nan       # paint any non-finite pixel magenta
+swift run Trawler --render out.png --px 1920 1200   # the picture's size in pixels (default 2560 x 1600)
+swift run Trawler --render out.png --web-intent     # what the page's code asks for and its picture lacks (see below)
+swift run Trawler --selftest                        # the maths against trawler/tests and the web's numbers; the GPU's sea against the hull's
+swift run Trawler --compile-shaders                 # compile the Metal source and stop
+swift run Trawler --preview --stats                 # log the GPU time per frame
+```
+
+`--render` steps the scene sixty times a simulated second and draws offscreen, so it runs faster
+than real time, works with the display asleep, and comes out the same every time: for a seed, the
+boat is in the same place on the same heading to the last printed digit as the page's
+`trawler.run(seconds)`. `--snapshot` takes the same options in a real window, in real time.
+
+It follows the web version file for file, numbers and comments included, and renders with Metal
+directly through the plumbing the other apps use:
+
+| Swift | from |
+|---|---|
+| `Math.swift` | `mathutil.js`, `util.js` |
+| `OceanSpec.swift`, `Fft.swift`, `SeaState.swift`, `Boat.swift`, `Nav.swift`, `Governor.swift` | the pure modules of the same names |
+| `Ocean.swift`, `Wake.swift` | `ocean.js`, `wake.js` |
+| `Sky.swift` | `sky.js` (and the two shared sky files `realsky.js` reads) |
+| `Terrain.swift` | `terrain.js` |
+| `Pilot.swift`, `PilotParts.swift`, `Glass.swift` | `pilot.js`, `glass.js` |
+| `Panel.swift`, `PanelParts.swift`, `Instruments.swift` | `panel.js`, `instruments.js` |
+| `Deck.swift`, `Wildlife.swift` | `deck.js`, `wildlife.js` |
+| `Materials.swift`, `Gltf.swift` | `materials.js`, `assets.js` (a small glTF 2.0 reader in place of three's loader) |
+| `ShadersCore.swift` | `shaders.js`, plus the parts of three.js the page leans on: MeshStandardMaterial's lighting and shadows |
+| `RenderView.swift` | `post.js` and three's renderer: the passes of a frame |
+| `Trawler.swift`, `AppDelegate.swift`, `WallpaperWindow.swift`, `Settings.swift` | `scene.js`, `app.js` |
+| `Draw.swift`, `Mesh.swift`, `MeshExtra.swift`, `Canvas2D.swift`, `Art.swift`, `GPU.swift` | what three.js and the browser provide: a scene graph, the geometry generators, the 2-D canvas, textures |
+
+A frame: the sea's three cascades and her foam trail (compute), the sun's shadow map over the boat
+and one of the wheelhouse lights' eight maps in turn, one face of the chrome's cube map every other
+frame, the land's mirror image every other frame, then the picture with 4x MSAA into a half-float
+target, the contact shadows, the guard, three.js's UnrealBloomPass, the camera's exposure, ACES and
+sRGB.
+
+**Where the transform runs.** The sea's inverse FFT stays on the GPU, as Metal compute kernels that
+are the page's fragment passes texel for texel (three 256 x 256 cascades, sixteen butterfly passes
+each, then the displacement, derivative and foam maps with their mip chains). vDSP would do the
+transforms themselves in well under a millisecond, but their results are textures the water's
+vertex and fragment shaders read every frame, so a CPU transform would mean uploading nine
+half-float maps a frame and building their mips anyway; on the GPU the whole simulation is a small
+part of a frame and nothing crosses the bus. The hull does not need the transform at all: it rides
+the sum of the 460 longest components of the same realisation on the CPU, as on the page.
+`--selftest` reads the GPU's displacement back and checks it against that sum (they agree to half a
+millimetre on a sea with a 30 cm RMS height).
+
+What is done differently from the web, and why:
+
+- **The clock of the sea.** Each wave's frequency is rounded to a whole number of cycles an hour
+  (0.0009 rad/s at most) on the GPU and in the hull's sum alike, and the phase is taken from the
+  clock modulo the hour in integers. The page multiplies an unbounded clock by the frequency in
+  single precision, which after a day at sea leaves the ripples a tenth of a radian of jitter; a
+  wallpaper runs for days.
+- **The cloud field is baked.** The page works ten to thirteen octaves of noise out at every sample
+  of the cloud march (six steps and eighteen light taps a sky pixel, and again in every sea pixel's
+  reflection). Here the same two noise fields are baked into two 2048-pixel textures over the
+  field's own plane (re-baked when the camera has crossed a few kilometres of it) and the march
+  reads them. Same clouds, about a fifth of the frame saved.
+- **The guard is not a pass.** post.js runs its NaN-and-ceiling guard as a full-screen copy between
+  the scene and the bloom; here it is a function its two readers (the bright pass and the output)
+  call on what they read.
+- **Contact shadows.** The page uses three's GTAOPass. This is not a line port of it: it is a
+  horizon-based occlusion of the same kind with the page's numbers (0.30 m radius, twelve samples,
+  exponent 1.2, scale 2.4) worked out from the picture's depth at half its size, with a
+  depth-aware blur in place of three's Poisson denoise, and it fades out between 14 and 22 m. It is
+  visibly lighter than the page's: the dark halo the page draws behind the wheel's rim on the dash
+  is fainter here.
+- **Stars, Milky Way and moon** are drawn by `Sky.swift`'s port of the page's own shaders from the
+  shared files, not through `assets/sky/RealSky.swift`: this scene divides everything that glows by
+  its camera's exposure, which the shared drawing does not do. Latitude 62, north and the hour are
+  the page's.
+- **Spray is quads.** The page draws points; Metal caps a point at 511 pixels and a drop a metre
+  from the eye is larger.
+- **Assets are there from the first frame.** The files are local, so the stand-in colours and the
+  swap as each scan arrives are gone.
+- **The render origin moves everything.** When the origin steps 2048 m the page moves the boat and
+  the channel marks; the autopilot's chart and route, the land's baked frames, her foam trail, the
+  camera already placed for that frame and whatever is in the air are a step out until each next
+  refreshes itself. Here every holder of a render-space position is moved with her, and the foam
+  trail is kept in the true world so it survives the step.
+
+Four places where the page's picture is not what its code says, and what the app does about each:
+
+- **Aerial perspective and desaturation on the scanned materials: as the picture.** `materials.js`
+  patches three's fog chunks and chains `desaturateMap` onto every material, but three only
+  compiles the fog chunks when `scene.fog` is set (it never is), and it caches programs by the
+  source text of `onBeforeCompile`, which is the same for every `chain()` wrapper, so the program
+  the materials share has no desaturation in it. The red deck and bulwarks are the scan times its
+  tint. The app matches that; `--web-intent` turns both on.
+- **Polished stainless: as the picture.** The page reads its cube map with the bare reflected ray,
+  and three draws each face half a turn round from where a bare read expects it, so the wheel shows
+  the white deckhead where a true mirror would show the sole. The app's cube map is a true one and
+  its chrome shader makes the page's read.
+- **The wheelhouse's fill light: steadied.** three takes a hemisphere light's "above" from its world
+  position; the fill sits in the house, so on the page its axis points from the render origin
+  toward the boat, nearly level, on whatever bearing she lies, and jumps when the origin moves. The
+  deckhead and the sole get the even mix of its two colours (the page's neutral cream headliner),
+  and that even mix is what every face gets here.
+- **The glass: as the code.** The panes share one material and three uploads a shared material's
+  uniforms once per run of objects, so on the page every pane is drawn with the size and kind of
+  whichever was drawn first: the clear-view screen on the centre pane is all but never seen, and in
+  rain a wiper sweeps the centre pane too. Here each pane is the pane it is.
+
+Low Power here is 30 fps without multisampling or contact shadows at the display's own resolution
+(the page keeps 4x MSAA and lowers the resolution instead). Otherwise the frame-rate governor is the
+page's: 60, or a steady 30 when 60 cannot be held, with the GPU's own time for a frame as its probe.
+
+Cost, on an M3 laptop at 2560 x 1600 with 4x MSAA (GPU time per frame, `--bench 120`): 19.2 ms at
+noon in a moderate sea, 18.2 in a storm, 21.6 at night, 13.5 in Low Power; 14.7 ms at 1920 x 1200.
+That is over the 16.7 ms a 60 fps frame allows at the larger size, so there the governor settles
+at 30. What is left is the sea and the land's own shading (about a third of the frame through a
+quarter of its pixels), the house's lighting and the post chain.
 
 ## Modules
 
